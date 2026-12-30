@@ -1,7 +1,7 @@
 // Screens, sound, storage and export.
 (() => {
 'use strict';
-const C = Core, VERSION = '1.2';
+const C = Core, VERSION = '1.3';
 const $ = s => document.querySelector(s), app = $('#app'), nav = $('#nav'), dialog = $('#dialog');
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const n0 = v => v == null ? '--' : Math.round(v);
@@ -227,6 +227,7 @@ const actions = {
 };
 const redraw = () => { const y = scrollY; show('edit').then(() => scrollTo(0, y)); };
 document.addEventListener('click', e => { const m = e.target.closest('#r-msg'); if (m && Ble.state('trainer') === 'off') return actions.device('trainer'); if (m && Ble.state('trainer') === 'lost') return Ble.links.trainer.choose(false); const b = e.target.closest('[data-a]'); if (b && !b.disabled) actions[b.dataset.a](b.dataset.v); });
+for (const g of ['gesturestart', 'dblclick']) document.addEventListener(g, e => { if (screen === 'ride') e.preventDefault(); }, { passive: false }); // no zoom while riding
 Ble.onchange = () => { const d = $('.devices'); if (d) d.outerHTML = devices(); };
 
 // ---------- start ----------
