@@ -50,6 +50,14 @@ test('a restored ride continues where it stopped', () => {
   const a = new C.Ride(W([step(10, 100), step(60, 200)]), 200, 0); go(a, 20, on());
   const b = new C.Ride(a.workout, 200, 1e6, JSON.parse(JSON.stringify(a.snapshot()))); assert.equal(b.step, 1); assert.equal(b.state, 'waiting'); const n = b.p.length; go(b, 5, on()); assert(b.p.length > n); assert.equal(b.start, a.start);
 });
+test('estimated speed and distance', () => {
+  const at = (w, kg) => { const n = 600; return C.motion(Array(n).fill(w), Array.from({ length: n }, (_, i) => i + 1), kg).speed.at(-1); };
+  for (const [w, kg] of [[100, 75], [200, 75], [300, 90]]) { const v = at(w, kg); assert(Math.abs(.192 * v ** 3 + .005 * (kg + 9) * 9.81 * v - w) < 1, 'power balance at ' + w); }
+  assert(at(200, 90) < at(200, 60)); assert.equal(at(0, 75), 0);
+  const r = new C.Ride(W([step(600, 200)]), 200, 0); r.kg = 80; go(r, 60, on()); go(r, 30, on({ cadence: 0, power: 0 })); go(r, 60, on());
+  const d = C.motion(r.p, r.ts, 80).dist.at(-1); assert(Math.abs(d - r.dist) < 1e-6);
+  const b = new C.Ride(r.workout, 200, 1e6, JSON.parse(JSON.stringify(r.snapshot()))); assert(Math.abs(b.dist - d) < 1e-6); assert.equal(b.kg, 80);
+});
 test('sensor messages', () => {
   const dv = h => new DataView(Uint8Array.from(h.split(' ').map(x => parseInt(x, 16))).buffer);
   assert.deepEqual(C.parseBikeData(dv('40 00 00 00 c6 00 00 00 00 00 00 00 1c 00 e8 03')), { power: 198, cadence: null }); // D100 layout

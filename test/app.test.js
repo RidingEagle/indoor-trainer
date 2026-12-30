@@ -41,6 +41,7 @@ function fakes() {
 
   // first use: enter FTP, connect all three
   await tap('Enter FTP'); await page.fill('#dialog input', '200'); await tap('Save');
+  await tap('Settings'); await page.locator('[data-a=kg]').click(); await page.fill('#dialog input', '80.5'); await tap('Save'); await page.getByText('80.5 kg').waitFor(); await tap('Workouts'); await page.locator('.devices').waitFor();
   for (const n of ['Trainer', 'Cadence', 'Heart rate']) { await page.locator('.devices button', { hasText: n }).click(); await run(1); }
   assert.equal(await page.locator('.devices .ok').count(), 3); await wide('home'); await shot('1-home');
 
@@ -53,7 +54,7 @@ function fakes() {
   await page.fill('[data-f=min]', '1'); await page.fill('[data-f=sec]', '0'); await page.fill('[data-f=v]', '60'); await tap('Copy'); await page.locator('[data-f=v]').nth(1).fill('100'); await page.locator('[data-f=min]').nth(1).fill('3'); await tap('Save');
   assert.match(await page.textContent('h2'), /Test <b> · 4 min/); await page.evaluate(() => { sim.cad = 0; }); await run(4);
   await tap('Start'); await run(2); assert.match(await T('msg'), /Start pedalling/); assert.equal(await T('total'), '0:00');
-  await page.evaluate(() => { sim.cad = 90; }); await run(33); assert.match(await T('total'), /0:3[0-3]/); assert.equal(await T('p'), '120'); assert.equal(await T('t'), '120'); assert.equal(await T('h'), '140'); assert(Math.abs(await T('c') - 90) <= 1); assert.equal(await T('ah'), '140');
+  await page.evaluate(() => { sim.cad = 90; }); await run(33); assert.match(await T('total'), /0:3[0-3]/); assert.equal(await T('p'), '120'); assert.equal(await T('t'), '120'); assert.equal(await T('h'), '140'); assert(Math.abs(await T('c') - 90) <= 1); assert.equal(await T('ah'), '140'); assert(+await T('v') > 15 && +await T('av') > 8 && +await T('d') > .05);
   await run(40); assert.equal(await T('t'), '200'); assert.equal(await page.evaluate(() => sim.target), 200);
   await tap('Harder'); await run(2); assert.equal(await T('t'), '210'); assert.equal(await page.evaluate(() => sim.target), 210); await tap('Easier');
 

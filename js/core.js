@@ -50,16 +50,25 @@ const best = (a, from, len) => { let s = 0, top = null; for (let i = from; i < a
 const joules = (p, from = 0, to = p.length) => { let s = 0; for (let i = from; i < to; i++) s += p[i] || 0; return s; };
 const kcal = j => j / 4184 / .24; // 24% is a typical efficiency for cycling
 
+// ---------- estimated speed ----------
+// A trainer's own speed depends on the gear, so speed is worked out from power: a flat road, no wind, CdA 0.32,
+// rolling resistance 0.005, a 9 kg bike, and inertia. One step is one second. Speed in m/s.
+const BIKE_KG = 9;
+const nextSpeed = (v, watts, kg) => { const m = (kg || 75) + BIKE_KG; return Math.max(0, v + ((watts || 0) / Math.max(v, 1.5) - .5 * 1.2 * .32 * v * v - (v > 0 ? .005 * m * 9.81 : 0)) / m); };
+// Speed and distance for every second; each stop longer than 2 s starts again from standstill.
+function motion(p, ts, kg) { let v = 0, d = 0; const speed = [], dist = []; for (let i = 0; i < p.length; i++) { if (i && ts[i] - ts[i - 1] > 2) v = 0; v = nextSpeed(v, p[i], kg); d += v; speed.push(v); dist.push(d); } return { speed, dist }; }
+
 // ---------- ride engine ----------
 const STOP_MS = 4000, EASE_MS = 10000;
 class Ride {
   constructor(workout, ftp, now, saved) {
     Object.assign(this, { workout, ftp, id: 'r' + now, start: null, state: 'waiting', reason: 'start', step: 0, stepMs: 0, elapsedMs: 0,
-      intensity: 100, p: [], c: [], h: [], ts: [], laps: [], lapFrom: 0, range: [50, 600] }, saved || {});
+      intensity: 100, kg: 75, p: [], c: [], h: [], ts: [], laps: [], lapFrom: 0, range: [50, 600] }, saved || {});
     if (saved && this.state !== 'done') { this.state = 'waiting'; this.reason = 'start'; }
+    const m = motion(this.p, this.ts, this.kg); this.speed = 0; this.dist = m.dist.length ? m.dist[m.dist.length - 1] : 0;
     this.steps = flatten(workout.items); this.last = now; this.idle = 0; this.active = 0; this.low = 0; this.relief = false; this.ease = null; this.acc = [];
   }
-  snapshot() { const { workout, ftp, id, start, state, step, stepMs, elapsedMs, intensity, p, c, h, ts, laps, lapFrom, range } = this; return { workout, ftp, id, start, state, step, stepMs, elapsedMs, intensity, p, c, h, ts, laps, lapFrom, range }; }
+  snapshot() { const { workout, ftp, id, start, state, step, stepMs, elapsedMs, intensity, kg, p, c, h, ts, laps, lapFrom, range } = this; return { kg, workout, ftp, id, start, state, step, stepMs, elapsedMs, intensity, p, c, h, ts, laps, lapFrom, range }; }
   get current() { return this.steps[this.step]; }
   get inRamp() { return this.workout.kind === 'ramp' && this.step > 0; }
   get stepLeft() { return this.current.dur == null ? null : this.current.dur - this.stepMs / 1000; }
@@ -130,6 +139,8 @@ class Ride {
     for (let i = second; i < Math.floor(this.elapsedMs / 1000); i++) {
       const t = Math.round((now - this.start) / 1000), prev = this.ts.length ? this.ts[this.ts.length - 1] : -1;
       this.p.push(this.acc.length ? Math.round(mean(this.acc)) : s.power); this.c.push(s.cadence); this.h.push(s.hr); this.ts.push(Math.max(t, prev + 1));
+      if (this.ts[this.ts.length - 1] - prev > 2) this.speed = 0;
+      this.speed = nextSpeed(this.speed, this.p[this.p.length - 1], this.kg); this.dist += this.speed;
       this.acc = [];
     }
     if (before != null) {
@@ -144,7 +155,7 @@ class Ride {
 // Turns a finished ride into the record kept in the history.
 function summary(r) {
   const j = joules(r.p);
-  return { id: r.id, name: r.workout.name, kind: r.workout.kind || null, start: r.start, sec: r.p.length, ftp: r.ftp || null, avgP: mean(r.p), maxP: peak(r.p), avgH: mean(r.h), maxH: peak(r.h),
+  return { id: r.id, kg: r.kg, name: r.workout.name, kind: r.workout.kind || null, start: r.start, sec: r.p.length, ftp: r.ftp || null, avgP: mean(r.p), maxP: peak(r.p), avgH: mean(r.h), maxH: peak(r.h),
     avgC: mean(r.c, 0, r.c.length, true), kj: j / 1000, kcal: kcal(j), p: r.p, c: r.c, h: r.h, ts: r.ts, laps: r.laps };
 }
 
@@ -162,24 +173,24 @@ function toFit(r) {
     out.push(local);
     for (const [, t, v] of fields) put(v == null || !isFinite(v) ? SIZE[t][2] : Math.min(SIZE[t][2] ? SIZE[t][2] - 1 : 0xffffffff, Math.max(0, Math.round(v))), SIZE[t][0]);
   };
-  const n = r.p.length, end = start + (n ? r.ts[n - 1] : 0);
+  const n = r.p.length, { speed, dist } = motion(r.p, r.ts, r.kg), end = start + (n ? r.ts[n - 1] : 0);
   msg(0, 0, [[0, 'e', 4], [1, 'h', 255], [2, 'h', 1], [3, 'z', start], [4, 'w', start]]);
   const timer = (t, type) => msg(1, 21, [[253, 'w', t], [0, 'e', 0], [1, 'e', type]]);
   timer(start, 0);
   const lap = (l, i) => {
     const from = r.ts[l.from] - 1, to = r.ts[l.to - 1];
     msg(3, 19, [[254, 'h', i], [253, 'w', start + to], [0, 'e', 9], [1, 'e', 1], [2, 'w', start + Math.max(0, from)], [7, 'w', (to - Math.max(0, from)) * 1000], [8, 'w', (l.to - l.from) * 1000], [11, 'h', kcal(joules(r.p, l.from, l.to))],
-      [15, 'b', mean(r.h, l.from, l.to)], [16, 'b', peak(r.h, l.from, l.to)], [17, 'b', mean(r.c, l.from, l.to, true)], [19, 'h', mean(r.p, l.from, l.to)], [20, 'h', peak(r.p, l.from, l.to)]]);
+      [15, 'b', mean(r.h, l.from, l.to)], [16, 'b', peak(r.h, l.from, l.to)], [17, 'b', mean(r.c, l.from, l.to, true)], [19, 'h', mean(r.p, l.from, l.to)], [20, 'h', peak(r.p, l.from, l.to)], [9, 'w', (dist[l.to - 1] - (l.from ? dist[l.from - 1] : 0)) * 100]]);
   };
   let li = 0;
   for (let i = 0; i < n; i++) {
     if (i && r.ts[i] - r.ts[i - 1] > 2) { timer(start + r.ts[i - 1], 4); timer(start + r.ts[i] - 1, 0); }
-    msg(2, 20, [[253, 'w', start + r.ts[i]], [7, 'h', r.p[i]], [3, 'b', r.h[i]], [4, 'b', r.c[i]]]);
+    msg(2, 20, [[253, 'w', start + r.ts[i]], [7, 'h', r.p[i]], [3, 'b', r.h[i]], [4, 'b', r.c[i]], [6, 'h', speed[i] * 1000], [5, 'w', dist[i] * 100]]);
     if (r.laps[li] && r.laps[li].to === i + 1) { lap(r.laps[li], li); li++; }
   }
   timer(end, 4);
   msg(4, 18, [[254, 'h', 0], [253, 'w', end], [0, 'e', 8], [1, 'e', 1], [2, 'w', start], [5, 'e', 2], [6, 'e', 6], [7, 'w', (end - start) * 1000], [8, 'w', n * 1000], [11, 'h', r.kcal],
-    [16, 'b', r.avgH], [17, 'b', r.maxH], [18, 'b', r.avgC], [20, 'h', r.avgP], [21, 'h', r.maxP], [25, 'h', 0], [26, 'h', r.laps.length], [48, 'w', r.kj * 1000]]);
+    [16, 'b', r.avgH], [17, 'b', r.maxH], [18, 'b', r.avgC], [20, 'h', r.avgP], [21, 'h', r.maxP], [25, 'h', 0], [26, 'h', r.laps.length], [48, 'w', r.kj * 1000], [9, 'w', dist[n - 1] * 100], [14, 'h', dist[n - 1] / n * 1000], [15, 'h', peak(speed) * 1000]]);
   msg(5, 34, [[253, 'w', end], [0, 'w', n * 1000], [1, 'h', 1], [2, 'e', 0], [3, 'e', 26], [4, 'e', 1], [5, 'w', end - new Date(r.start).getTimezoneOffset() * 60]]);
   const head = [14, 0x10, 0x64, 0, ...[0, 8, 16, 24].map(s => (out.length >>> s) & 255), 0x2e, 0x46, 0x49, 0x54], hc = crc16(head);
   const all = new Uint8Array(14 + out.length + 2); all.set([...head, hc & 255, hc >> 8]); all.set(out, 14);
@@ -215,6 +226,6 @@ function crankMeter() {
   };
 }
 
-const api = { LIBRARY, RAMP, freeRide, flatten, duration, toWatts, zone, stepPct, fmt, mean, peak, best, Ride, summary, toFit, parseBikeData, parseHeart, crankMeter };
+const api = { LIBRARY, RAMP, freeRide, flatten, duration, toWatts, zone, stepPct, fmt, mean, peak, best, motion, Ride, summary, toFit, parseBikeData, parseHeart, crankMeter };
 if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(typeof self !== 'undefined' ? self : this);

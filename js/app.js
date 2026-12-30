@@ -1,7 +1,7 @@
 // Screens, sound, storage and export.
 (() => {
 'use strict';
-const C = Core, VERSION = '1.1';
+const C = Core, VERSION = '1.2';
 const $ = s => document.querySelector(s), app = $('#app'), nav = $('#nav'), dialog = $('#dialog');
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const n0 = v => v == null ? '--' : Math.round(v);
@@ -9,7 +9,7 @@ const n0 = v => v == null ? '--' : Math.round(v);
 // ---------- storage ----------
 const get = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
 const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
-const settings = { ftp: null, beep: true, free: 120, ...get('settings', {}) };
+const settings = { ftp: null, beep: true, free: 120, kg: null, ...get('settings', {}) };
 const save = () => Ble.simulated || put('settings', settings); // the demo leaves real settings alone
 let mine = get('workouts', []);
 const db = new Promise((ok, no) => { const r = indexedDB.open('indoor-trainer', 1); r.onupgradeneeded = () => { r.result.createObjectStore('rides', { keyPath: 'id' }); r.result.createObjectStore('live'); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -91,6 +91,7 @@ const views = {
     <div class="pow"><div><b class="num" id="r-p"></b> W</div><div class="t">Target <b class="num" id="r-t"></b> W <span class="dim" id="r-ease"></span></div></div>
     <div class="two"><div class="live"><b class="num" id="r-c"></b> rpm</div><div class="live"><b class="num" id="r-h"></b> bpm</div>
       <div class="avg"><span>Avg W<b class="num" id="r-ap"></b></span><span>Interval<b class="num" id="r-ip"></b></span></div><div class="avg"><span>Avg bpm<b class="num" id="r-ah"></b></span><span>Interval<b class="num" id="r-ih"></b></span></div></div>
+    <div class="move num dim"><span><b id="r-v"></b> km/h</span><span>Avg <b id="r-av"></b> km/h</span><span><b id="r-d"></b> km</span></div>
     ${ride.workout.kind === 'free' ? '' : `<div class="graph">${graph(ride.workout.items, 34)}<div class="marker" id="r-mark"></div></div>`}<div class="up" id="r-up"></div><div class="row bar" id="r-bar"></div>`,
   async history() {
     let all; try { all = (await rides.all()).sort((a, b) => b.start - a.start); } catch (e) { return `<h1>History</h1><p class="bad">Rides could not be read: ${esc(e && e.message)}</p>`; }
@@ -98,13 +99,15 @@ const views = {
   },
   async log(id) {
     const r = typeof id === 'string' ? await rides.get(id) : id; shown = r; if (!r) return '<p>Ride not found.</p>';
+    if (!r.kg) r.kg = settings.kg || 75; const m = C.motion(r.p, r.ts, r.kg), km = m.dist[m.dist.length - 1] / 1000;
     const est = r.kind === 'ramp' && r.newFtp, demo = Ble.simulated;
     return `<button data-a="tab" data-v="history">Back</button><h2>${esc(r.name)}</h2><p class="dim">${date(r.start)}</p>${est ? `<div class="card"><b>Estimated FTP: ${r.newFtp} W</b><p class="dim">${settings.ftp ? `Currently saved: ${settings.ftp} W` : 'No FTP saved yet'}</p>${settings.ftp === r.newFtp ? '<p class="ok">Saved as your FTP</p>' : `<button class="main" data-a="useftp" data-v="${r.newFtp}">Save as my FTP</button>`}</div>` : ''}
-      <div class="stats">${[['Riding time', C.fmt(r.sec)], ['Average power', n0(r.avgP) + ' W'], ['Average heart rate', n0(r.avgH) + ' bpm'], ['Highest heart rate', n0(r.maxH) + ' bpm'], ['Average cadence', n0(r.avgC) + ' rpm'], ['Calories (estimate)', n0(r.kcal) + ' kcal']].map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join('')}</div>
+      <div class="stats">${[['Riding time', C.fmt(r.sec)], ['Average power', n0(r.avgP) + ' W'], ['Average heart rate', n0(r.avgH) + ' bpm'], ['Highest heart rate', n0(r.maxH) + ' bpm'], ['Average cadence', n0(r.avgC) + ' rpm'], ['Calories (estimate)', n0(r.kcal) + ' kcal'], ['Distance (estimate)', km.toFixed(2) + ' km'], ['Average speed (estimate)', (km / r.sec * 3600).toFixed(1) + ' km/h']].map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join('')}</div>
       ${demo ? '<p class="bad" style="margin-top:12px">Demo ride: not saved.</p>' : '<button class="main wide" data-a="fit">Export ride (FIT file)</button><p class="dim" style="margin-top:8px">Choose Save to Files, or open it in your Apple Health import app.</p>'}
       <h2>Intervals</h2><ul class="steps">${r.laps.map(l => `<li><span>${esc(l.name)}<br><span class="dim">${C.fmt(l.to - l.from)}, target ${l.target} W</span></span><span class="num">${n0(C.mean(r.p, l.from, l.to))} W<br><span class="dim">${n0(C.mean(r.h, l.from, l.to))} bpm</span></span></li>`).join('')}</ul>${demo ? '' : `<button class="danger wide" data-a="delride" data-v="${esc(r.id)}">Delete ride</button>`}`;
   },
   settings: () => `<h1>Settings</h1><div class="card between"><span>FTP<br><b>${settings.ftp ? settings.ftp + ' W' : 'Not set'}</b></span><button data-a="ftp">Change</button></div>
+    <div class="card"><div class="between"><span>Body weight<br><b>${settings.kg ? settings.kg + ' kg' : 'Not set (75 kg used)'}</b></span><button data-a="kg">Change</button></div><p class="dim" style="margin:10px 0 0">Used to estimate speed and distance from your watts, as if on a flat road without wind.</p></div>
     <div class="card between"><span>Interval beeps<br><b>${settings.beep ? 'On' : 'Off'}</b></span><button data-a="beep">${settings.beep ? 'Turn off' : 'Turn on'}</button></div>
     <div class="card"><b>Backup</b><p class="dim">One file with your settings, workouts and all rides. Save it to TrueNAS through the Files app.</p><button data-a="backup" class="main wide">Back up everything</button><label><input id="restore" type="file" accept=".json,application/json" hidden><button data-a="restore" class="wide">Restore a backup</button></label></div>
     <div class="card"><b>Help</b><p class="dim">If a connection fails, copy the diagnostics and send them to Claude.</p><button data-a="diag" class="wide">Copy diagnostics</button>${Ble.simulated ? '<button data-a="reload" class="wide">Leave demo</button>' : '<button data-a="demo" class="wide">Try with simulated devices</button>'}</div><p class="dim">Version ${VERSION}</p>`,
@@ -113,7 +116,7 @@ const find = id => id === 'free' ? C.freeRide(settings.free) : id === 'ramp' ? C
 
 // ---------- riding ----------
 function begin(workout, saved) {
-  initSound(); ride = new C.Ride(workout, settings.ftp, Date.now(), saved); ride.range = Ble.range; ride.avg = []; ride.savedAt = 0;
+  initSound(); ride = new C.Ride(workout, settings.ftp, Date.now(), saved); if (!saved) ride.kg = settings.kg || 75; ride.range = Ble.range; ride.avg = []; ride.savedAt = 0;
   show('ride'); keepAwake(true); clearInterval(timer); timer = setInterval(loop, 250); loop();
 }
 function loop() {
@@ -141,6 +144,7 @@ function paint(full, s = Ble.read()) {
   set('total', C.fmt(Math.floor(r.elapsedMs / 1000))); set('left', r.totalLeft == null ? '--' : C.fmt(Math.ceil(r.totalLeft)));
   set('clock', r.stepLeft == null ? C.fmt(Math.floor(r.stepMs / 1000)) : C.fmt(Math.ceil(r.stepLeft - .001))); set('done', cur.dur ? `${C.fmt(Math.floor(r.stepMs / 1000))} of ${C.fmt(cur.dur)} done` : 'Riding time');
   set('p', n0(r.avg.length ? r.avg.reduce((a, x) => a + x[1], 0) / r.avg.length : null)); set('t', r.target()); set('c', n0(s.cadence)); set('h', n0(s.hr));
+  set('v', (r.state === 'running' ? r.speed * 3.6 : 0).toFixed(1)); set('av', (n ? r.dist / n * 3.6 : 0).toFixed(1)); set('d', (r.dist / 1000).toFixed(2));
   set('ap', n0(C.mean(r.p))); set('ip', n0(C.mean(r.p, r.lapFrom))); set('ah', n0(C.mean(r.h))); set('ih', n0(C.mean(r.h, r.lapFrom)));
   set('ease', Ble.refused ? '· not accepted by trainer' : r.relief ? '· eased, spin up' : r.ease && r.state === 'running' ? '· easing in' : '');
   if ($('#r-mark')) { const total = C.duration(r.workout.items), done = r.steps.slice(0, r.step).reduce((a, x) => a + x.dur, 0) + r.stepMs / 1000; $('#r-mark').style.left = Math.min(100, done / total * 100) + '%'; }
@@ -204,6 +208,7 @@ const actions = {
     if (v === 'pick') l.choose(false); if (v === 'all') l.choose(true); if (v === 'off') l.drop();
   },
   async ftp() { const v = await ask(`<h2>Your FTP</h2><p class="dim">The highest power you could hold for about an hour.</p><input type="number" inputmode="numeric" aria-label="FTP in watts" style="width:100%" value="${settings.ftp || ''}">`, [['ok', 'Save', 'main'], ['x', 'Cancel']]); if (v === 'x') return; const n = Math.round(+v); if (n >= 50 && n <= 600) { settings.ftp = n; save(); show(screen, arg); } else ask('<p>Enter a value between 50 and 600 W.</p>', [['ok', 'OK', 'main']]); },
+  async kg() { const v = await ask(`<h2>Body weight</h2><p class="dim">In kg. Applies to new rides.</p><input type="number" inputmode="decimal" step="0.1" aria-label="Body weight in kg" style="width:100%" value="${settings.kg || ''}">`, [['ok', 'Save', 'main'], ['x', 'Cancel']]); if (v === 'x') return; const n = Math.round(parseFloat(String(v).replace(',', '.')) * 10) / 10; if (n >= 30 && n <= 200) { settings.kg = n; save(); show('settings'); } else ask('<p>Enter a weight between 30 and 200 kg.</p>', [['ok', 'OK', 'main']]); },
   useftp(v) { settings.ftp = +v; save(); show('log', shown); },
   start(v) { save(); const w = find(v); if (Ble.state('trainer') === 'off') { initSound(); return actions.device('trainer'); } begin(JSON.parse(JSON.stringify(w))); },
   pause: () => { ride.pause(); saveLive(); loop(); }, resume: () => { initSound(); ride.resume(); loop(); }, skip: () => { if (ride.skip() === 'done') end(); else { beep(1320, .4); loop(); } }, less: () => { ride.adjust(-1); loop(); }, more: () => { ride.adjust(1); loop(); },
