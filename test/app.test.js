@@ -13,13 +13,16 @@ function fakes() {
     async writeValueWithResponse(d) { if (d[0] === 5) { sim.target = d[1] + d[2] * 256; sim.targets.push(sim.target); } setTimeout(() => this.emit([0x80, d[0], 1]), 10); }
   }
   const dev = (name, svc, chars) => { const d = new EventTarget(); d.name = name; d.c = {}; chars.forEach(u => d.c[u] = new Char(u)); d.open = false;
-    d.gatt = { disconnect() { d.open = false; }, connect: async () => { if (d === sim.t && sim.down) throw 2; d.open = true; return { getPrimaryService: async s => { if (full(s) !== svc) throw 2; return { getCharacteristic: async u => d.c[full(u)] || Promise.reject(2) }; } }; } }; return d; };
+    d.gatt = { disconnect() { d.open = false; }, connect: async () => {
+      if (d.pending) throw 2; // like Bluefy: an unfinished attempt blocks all later ones
+      if (d === sim.t && sim.down) { d.pending = true; while (sim.down) await new Promise(r => setTimeout(r, 200)); d.pending = false; }
+      d.open = true; return { getPrimaryService: async s => { if (full(s) !== svc) throw 2; return { getCharacteristic: async u => d.c[full(u)] || Promise.reject(2) }; } }; } }; return d; };
   sim.t = dev('VANRYSEL-HT-5f6c', 0x1826, [0x2ad2, 0x2ad8, 0x2ad9]); sim.cd = dev('4131-1', 0x1816, [0x2a5b]); sim.hd = dev('H613_30091', 0x180d, [0x2a37]);
   const by = { [0x1826]: sim.t, [0x1816]: sim.cd, [0x180d]: sim.hd };
   Object.defineProperty(navigator, 'bluetooth', { value: { requestDevice: async o => by[full(o.optionalServices[0])] } });
   sim.drop = () => { sim.down = true; sim.t.open = false; sim.t.dispatchEvent(new Event('gattserverdisconnected')); };
   let revs = 0, time = 0;
-  setInterval(() => { const w = sim.cad ? sim.watts ?? sim.target : 0; if (sim.t.open) sim.t.c[0x2ad2].emit([0x40, 0, 0, 0, w & 255, w >> 8, 0, 0, 0, 0, 0, 0, 0x1c, 0, 0xe8, 3]); }, 250);
+  setInterval(() => { const w = sim.cad ? sim.watts ?? sim.target : 0; if (sim.t.open && !sim.quiet) sim.t.c[0x2ad2].emit([0x40, 0, 0, 0, w & 255, w >> 8, 0, 0, 0, 0, 0, 0, 0x1c, 0, 0xe8, 3]); }, 250);
   setInterval(() => { if (sim.cad) { revs++; time += 61440 / sim.cad; } const t = Math.round(time) & 65535; if (sim.cd.open) sim.cd.c[0x2a5b].emit([2, revs & 255, revs >> 8, t & 255, t >> 8]); if (sim.hd.open) sim.hd.c[0x2a37].emit([0x16, sim.hr, 0, 0]); }, 700);
   navigator.share = async d => { const f = d.files[0]; sim.shared.push({ name: f.name, bytes: [...new Uint8Array(await f.arrayBuffer())] }); };
 }
@@ -58,6 +61,12 @@ function fakes() {
   await page.evaluate(() => sim.drop()); await run(3); assert.match(await T('msg'), /connection lost/); const frozen = await T('total'); for (let i = 0; i < 12; i++) await run(5); assert.equal(await T('total'), frozen); await shot('3-lost');
   await page.evaluate(() => { sim.down = false; sim.targets = []; }); for (let i = 0; i < 5; i++) await run(5); assert.notEqual(await T('total'), frozen);
   const back = await page.evaluate(() => sim.targets); assert(back.includes(200) && back.some(w => w > 95 && w < 130), 'eases back to target: ' + back);
+  // rider stops for two minutes and the trainer goes quiet: the link must be kept and the target restored
+  await page.evaluate(() => { sim.cad = 0; }); await run(4); await page.evaluate(() => { sim.quiet = true; sim.closed = 0; const f = sim.t.gatt.disconnect; sim.t.gatt.disconnect = () => { sim.closed++; f(); }; });
+  for (let i = 0; i < 12; i++) await run(10); assert.match(await T('msg'), /Pedal to continue/); const held = await T('total');
+  await page.evaluate(() => { sim.cad = 90; sim.targets = []; }); await run(3); await page.evaluate(() => { sim.quiet = false; }); await run(14); assert.notEqual(await T('total'), held); assert.equal(await page.evaluate(() => sim.closed), 0); assert.equal(await page.evaluate(() => sim.targets.at(-1)), 200);
+  // quiet while pedalling: reconnects
+  await page.evaluate(() => { sim.quiet = true; }); await run(30); assert(await page.evaluate(() => sim.closed) > 0); await page.evaluate(() => { sim.quiet = false; }); await run(16); assert(await page.locator('#r-msg').isHidden());
   // heart rate drops out: ride goes on
   await page.evaluate(() => { sim.hd.open = false; }); await run(8); assert.equal(await T('h'), '--'); assert(await page.locator('#r-msg').isHidden());
 

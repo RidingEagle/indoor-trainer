@@ -30,26 +30,37 @@ class Link {
     try { await this.attach(gen); }
     catch (e) { if (gen !== this.gen) return; note(`${this.key}: ${errText(e)}`); this.release(); await wait(1500); if (gen === this.gen) this.recover(gen, 3); }
   }
-  async attach(gen) {
-    const server = await limit(this.device.gatt.connect(), 20000, 'Connecting');
+  async attach(gen, patient) {
+    // iOS keeps a connection attempt open until the device wakes up. Abandoning one makes every later attempt
+    // in Bluefy fail at once with code 2, so while reconnecting we wait for as long as it takes.
+    const open = this.device.gatt.connect();
+    const server = await (patient ? open : limit(open, 25000, 'Connecting'));
+    if (gen !== this.gen) return;
     const svc = await limit(server.getPrimaryService(id(this.service)), 10000, 'Finding the service');
     if (gen !== this.gen) return;
     await limit(this.setup(svc, this), 15000, 'Starting data');
     if (gen !== this.gen) return;
     this.at = Date.now(); note(`${this.key}: connected to ${this.name}`); this.set('on');
   }
-  release() { try { this.device.gatt.disconnect(); } catch (e) {} } // also cancels an attempt that is still pending
+  release() { try { this.device.gatt.disconnect(); } catch (e) {} }
   async recover(gen, tries = Infinity) {
     this.set('lost'); if (this.onlost) this.onlost();
     for (let i = 1; i <= tries && gen === this.gen; i++) {
-      this.release(); await wait(Math.min(8000, 1000 * i)); if (gen !== this.gen) return;
-      try { await this.attach(gen); return; } catch (e) { if (i < 6 || i % 10 === 0) note(`${this.key}: attempt ${i} failed (${errText(e)})`); }
+      await wait(Math.min(5000, 1000 * i)); if (gen !== this.gen) return;
+      try { if (i === 1) note(this.key + ': waiting for it to come back'); await this.attach(gen, tries === Infinity); return; }
+      catch (e) { if (gen !== this.gen) return; if (i < 6 || i % 10 === 0) note(`${this.key}: attempt ${i} failed (${errText(e)})`); }
     }
     if (gen === this.gen) { this.release(); this.set('off', 'Could not connect. Wake the device and try again.'); }
   }
   drop() { this.gen++; if (this.device) this.release(); this.device = null; if (this.onlost) this.onlost(); this.set('off'); }
-  // Bluetooth can go silent without reporting a disconnect
-  check(now) { if (this.state === 'on' && now - this.at > 12000) { note(this.key + ': no data for 12 s'); this.recover(this.gen); } }
+  // The D100 goes quiet when the wheel stops, with the link still open. Only give up on the link when data
+  // is missing although the rider is pedalling, or after a long silence when that can't be known.
+  check(t, pedalling) {
+    const quiet = t - this.at; if (this.state !== 'on' || quiet < 12000) { this.missing = 0; return; }
+    if (!this.missing) { this.missing = t; note(this.key + ': quiet'); }
+    if (pedalling === false) { this.missing = t; return; }
+    if (t - this.missing >= (pedalling ? 10000 : 60000)) { this.missing = 0; note(this.key + ': no data, reconnecting'); this.release(); this.recover(this.gen); }
+  }
   async listen(svc, uuid, fn) {
     const c = await svc.getCharacteristic(id(uuid));
     if (this['h' + uuid]) { const [oc, oh] = this['h' + uuid]; try { oc.removeEventListener('characteristicvaluechanged', oh); } catch (e) {} }
@@ -81,13 +92,14 @@ async function pump() {
 const trainer = new Link('trainer', 0x1826, ['VANRYSEL', 'VAN RYSEL', 'Van Rysel', 'D100', 'T110', 'KICKR'], async (svc, me) => {
   try { const v = await (await svc.getCharacteristic(id(0x2ad8))).readValue(); const lo = v.getInt16(0, true), hi = v.getInt16(2, true); if (hi > lo && hi >= 100) range = [Math.max(0, lo), hi]; } catch (e) {}
   await me.listen(svc, 0x2ad2, dv => {
-    const d = Core.parseBikeData(dv); now.power = d.power; now.powerAt = Date.now(); if (d.cadence != null) now.tCadence = d.cadence;
+    const d = Core.parseBikeData(dv); if (now.powerAt && Date.now() - now.powerAt > 8000 && control) { note('trainer: data is back'); owned = false; sent = null; pump(); } // it may have forgotten its target
+    now.power = d.power; now.powerAt = Date.now(); if (d.cadence != null) now.tCadence = d.cadence;
     if (d.power > 0 && me.raw < 5) { me.raw++; note(`trainer sample: ${d.power} W from ${hex(dv)}`); }
   });
   const c = await me.listen(svc, 0x2ad9, dv => { if (dv.getUint8(0) === 0x80 && pending && pending.op === dv.getUint8(1)) { const p = pending; pending = null; p.done(dv.getUint8(2)); } });
   control = c; owned = false; sent = null; pump();
 });
-trainer.onlost = () => { control = null; owned = false; sent = null; now.power = null; now.tCadence = null; };
+trainer.onlost = () => { control = null; owned = false; sent = null; now.power = null; now.powerAt = 0; now.tCadence = null; };
 let meter = null;
 const cadence = new Link('cadence', 0x1816, ['Magene', 'S3', 'CAD', '4131'], (svc, me) => { meter = Core.crankMeter(); return me.listen(svc, 0x2a5b, dv => {
   const v = meter(dv, Date.now()); if (v === undefined) { if (!me.error) { me.error = 'In speed mode: switch the sensor to cadence mode'; changed(); } return; } now.cadence = v; now.cadenceAt = Date.now(); }); });
@@ -95,7 +107,9 @@ cadence.onlost = () => { now.cadence = null; };
 const heart = new Link('heart', 0x180d, ['Magene', 'H6', 'H3', 'HRM'], (svc, me) => me.listen(svc, 0x2a37, dv => { now.hr = Core.parseHeart(dv); now.hrAt = Date.now(); }));
 heart.onlost = () => { now.hr = null; };
 const links = { trainer, cadence, heart };
-setInterval(() => { const t = Date.now(); for (const l of Object.values(links)) l.check(t); }, 2000);
+// true or false from the cadence sensor, undefined when it has nothing to say
+const pedalling = t => cadence.state === 'on' && now.cadence != null && t - now.cadenceAt < 5000 ? now.cadence > 0 : undefined;
+setInterval(() => { const t = Date.now(); for (const l of Object.values(links)) l.check(t, l === trainer ? pedalling(t) : undefined); }, 2000);
 
 // ---------- simulated devices for trying the app without a bike ----------
 const sim = { on: false, pedal: true, w: 60, hr: 95, target: 60 };
@@ -118,7 +132,7 @@ window.Ble = {
     if (sim.on) return { trainer: true, power: Math.round(Math.max(0, sim.w + (sim.pedal ? Math.random() * 10 - 5 : 0))), cadence: sim.pedal ? 88 + Math.round(Math.random() * 4) : 0, hr: Math.round(sim.hr) };
     const t = Date.now(), fresh = (v, at, ms) => t - at < ms ? v : null, power = fresh(now.power, now.powerAt, 5000);
     const own = cadence.state === 'on' ? fresh(now.cadence, now.cadenceAt, 5000) : null;
-    return { trainer: trainer.state === 'on' && power != null, power, cadence: own != null ? own : now.tCadence, hr: heart.state === 'on' ? fresh(now.hr, now.hrAt, 6000) : null };
+    return { trainer: trainer.state === 'on' && (power != null || pedalling(t) === false), power, cadence: own != null ? own : now.tCadence, hr: heart.state === 'on' ? fresh(now.hr, now.hrAt, 6000) : null };
   },
   target(w) { if (sim.on) sim.target = w; else { wanted = w; pump(); } },
   async stop() { wanted = null; if (sim.on) { sim.target = 60; return; } if (control && owned) { try { await write([8, 1]); } catch (e) {} owned = false; sent = null; } },

@@ -1,7 +1,7 @@
 // Screens, sound, storage and export.
 (() => {
 'use strict';
-const C = Core, VERSION = '1.0';
+const C = Core, VERSION = '1.1';
 const $ = s => document.querySelector(s), app = $('#app'), nav = $('#nav'), dialog = $('#dialog');
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const n0 = v => v == null ? '--' : Math.round(v);
@@ -120,6 +120,7 @@ function loop() {
   if (!ride) return; const now = Date.now(), s = Ble.read(); ride.range = Ble.range;
   if (s.power == null) ride.avg = []; else ride.avg.push([now, s.power]); while (ride.avg.length && now - ride.avg[0][0] > 3000) ride.avg.shift();
   for (const e of ride.tick(now, s)) {
+    if (e === 'pause' || e === 'resume') Ble.note(`ride: ${e === 'pause' ? 'paused (' + ride.reason + ')' : 'running'} at ${C.fmt(ride.elapsedMs / 1000)}`);
     if (e === 'beep') beep(880, .15); if (e === 'step') { beep(1320, .5); const el = $('#r-int'); if (el) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); } }
     if (e === 'pause') { beep(440, .3); saveLive(); } if (e === 'done') { beep(1320, .9); return end(); }
   }
@@ -133,7 +134,7 @@ async function end() {
   if (!Ble.simulated) try { await rides.put(rec); await live.clear(); } catch (e) { await ask(`<h2>The ride could not be stored</h2><p>Export it now so you don't lose it.</p>`, [['ok', 'OK', 'main']]); }
   show('log', rec);
 }
-const REASON = { start: ['Start pedalling', 'The clock starts when you do'], resume: ['Start pedalling', 'To continue the workout'], pedals: ['Paused', 'Pedal to continue'], trainer: ['Trainer connection lost', 'Reconnecting. Pedal to continue once it is back'], gap: ['Paused', 'The app was in the background. Pedal to continue'], manual: ['Paused', ''] };
+const REASON = { start: ['Start pedalling', 'The clock starts when you do'], resume: ['Start pedalling', 'To continue the workout'], pedals: ['Paused', 'Pedal to continue'], trainer: ['Trainer connection lost', 'Pedal to wake it up. Not back after 30 seconds? Tap here.'], gap: ['Paused', 'The app was in the background. Pedal to continue'], manual: ['Paused', ''] };
 function paint(full, s = Ble.read()) {
   const r = ride; if (!r || !$('#r-total')) return; const cur = r.current, set = (id, v) => { const e = $('#r-' + id); if (e && e.textContent !== String(v)) e.textContent = v; };
   const n = r.p.length, key = [r.state, r.step, r.intensity, r.workout.kind === 'free' && cur.v].join();
@@ -220,7 +221,7 @@ const actions = {
   demo: () => { Ble.simulate(); if (!settings.ftp) settings.ftp = 200; show('workouts'); }, reload: () => location.reload(),
 };
 const redraw = () => { const y = scrollY; show('edit').then(() => scrollTo(0, y)); };
-document.addEventListener('click', e => { const m = e.target.closest('#r-msg'); if (m && Ble.state('trainer') === 'off') return actions.device('trainer'); const b = e.target.closest('[data-a]'); if (b && !b.disabled) actions[b.dataset.a](b.dataset.v); });
+document.addEventListener('click', e => { const m = e.target.closest('#r-msg'); if (m && Ble.state('trainer') === 'off') return actions.device('trainer'); if (m && Ble.state('trainer') === 'lost') return Ble.links.trainer.choose(false); const b = e.target.closest('[data-a]'); if (b && !b.disabled) actions[b.dataset.a](b.dataset.v); });
 Ble.onchange = () => { const d = $('.devices'); if (d) d.outerHTML = devices(); };
 
 // ---------- start ----------
