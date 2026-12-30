@@ -30,8 +30,8 @@
 </style>
 </head>
 <body>
-<h1>Trainer test page</h1>
-<p>Close Zwift and other training apps first: the D100 accepts one connection at a time. Work from top to bottom, then send the report.</p>
+<h1>Trainer test page v2</h1>
+<p>Close Zwift and other training apps first: the D100 accepts one connection at a time. Work from top to bottom, then send the report. If a device is not in the list, close the list and tap Show all devices.</p>
 
 <section>
   <h2>1. Browser</h2>
@@ -40,7 +40,7 @@
 
 <section>
   <h2>2. Trainer</h2>
-  <div class="row"><button class="main" id="cTrainer">Connect D100</button></div>
+  <div class="row"><button class="main" id="cTrainer">Connect D100</button><button id="aTrainer">Show all devices</button></div>
   <div class="status" id="sTrainer">Not connected</div>
   <div class="big"><span id="vPower">--</span> <small>W</small></div>
   <p>Pedal at a steady, easy pace, then tap a target. Resistance should change within a few seconds.</p>
@@ -54,7 +54,7 @@
 <section>
   <h2>3. Cadence sensor</h2>
   <p>Turn the pedals first to wake it.</p>
-  <div class="row"><button class="main" id="cCadence">Connect cadence sensor</button></div>
+  <div class="row"><button class="main" id="cCadence">Connect cadence sensor</button><button id="aCadence">Show all devices</button></div>
   <div class="status" id="sCadence">Not connected</div>
   <div class="big"><span id="vCadence">--</span> <small>rpm</small></div>
 </section>
@@ -62,27 +62,22 @@
 <section>
   <h2>4. Heart rate monitor</h2>
   <p>Put it on first so it switches on.</p>
-  <div class="row"><button class="main" id="cHeart">Connect heart rate monitor</button></div>
+  <div class="row"><button class="main" id="cHeart">Connect heart rate monitor</button><button id="aHeart">Show all devices</button></div>
   <div class="status" id="sHeart">Not connected</div>
   <div class="big"><span id="vHeart">--</span> <small>bpm</small></div>
 </section>
 
 <section>
-  <h2>Device missing from the list?</h2>
-  <label><input type="checkbox" id="showAll"> Show all Bluetooth devices, then connect again</label>
-</section>
-
-<section>
   <h2>5. Screen and sound</h2>
-  <p>Start this, then leave the phone alone for longer than your Auto-Lock time.</p>
+  <p>Start this, then leave the phone alone for longer than your Auto-Lock time. For the beep, turn the volume up.</p>
   <div class="row"><button class="main" id="wake">Start screen test</button><button id="beep">Play beep</button></div>
   <div class="status" id="sWake">Not started</div>
 </section>
 
 <section>
   <h2>6. File export</h2>
-  <p>Try both. The aim is to see the file in the Files app. It is an empty test file, so don't import it into Health.</p>
-  <div class="row"><button class="main" id="share">Share file</button><button id="download">Download file</button></div>
+  <p>Already working on your phone. No need to repeat it.</p>
+  <div class="row"><button class="main" id="share">Share file</button></div>
   <div class="status" id="sFile"></div>
 </section>
 
@@ -99,17 +94,18 @@
   <label><input type="checkbox" class="seen" data-k="Screen stayed on"> The screen stayed on</label>
   <label><input type="checkbox" class="seen" data-k="Beep heard"> I heard the beep</label>
   <label><input type="checkbox" class="seen" data-k="Shared file arrived in Files"> The shared file arrived in Files</label>
-  <label><input type="checkbox" class="seen" data-k="Downloaded file arrived in Files"> The downloaded file arrived in Files</label>
-  <div class="row"><button class="main" id="copy">Copy report</button></div>
+  <div class="row"><button class="main" id="copy">Copy report</button><button id="clear">Clear report</button></div>
   <div class="status" id="sCopy"></div>
   <textarea id="report" readonly aria-label="Report"></textarea>
 </section>
 
 <script>
+(() => { // own scope: Bluefy injects scripts that may use the same global names
 'use strict';
 const $ = id => document.getElementById(id);
 const t0 = Date.now();
-const log = [], env = {}, facts = {};
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
+const log = load('log', []), facts = load('facts', {}), env = {};
 const seconds = () => ((Date.now() - t0) / 1000).toFixed(1).padStart(6);
 
 function note(msg) { log.push(seconds() + 's ' + msg); if (log.length > 150) log.splice(20, 1); render(); }
@@ -117,7 +113,8 @@ function say(id, msg, cls = '') { $(id).textContent = msg; $(id).className = 'st
 function render() {
   const seen = [...document.querySelectorAll('.seen')].map(c => `${c.dataset.k}: ${c.checked ? 'yes' : 'no'}`);
   const pairs = o => Object.entries(o).map(([k, v]) => `${k}: ${v}`);
-  $('report').value = ['TRAINER TEST REPORT v1', ...pairs(env), '', ...seen, '', ...pairs(facts), '', 'LOG', ...log].join('\n');
+  try { localStorage.setItem('log', JSON.stringify(log)); localStorage.setItem('facts', JSON.stringify(facts)); } catch (e) {}
+  $('report').value = ['TRAINER TEST REPORT v2', ...pairs(env), '', ...seen, '', ...pairs(facts), '', 'LOG', ...log].join('\n');
 }
 document.querySelectorAll('.seen').forEach(c => c.addEventListener('change', render));
 
@@ -138,20 +135,29 @@ for (const [name, ok] of checks) {
 env['User agent'] = navigator.userAgent;
 
 // ---------- Bluetooth helpers ----------
-const FTMS = 0x1826, CSC = 0x1816, HRS = 0x180d, CPS = 0x1818;
-const BIKE_DATA = 0x2ad2, CONTROL = 0x2ad9, FEATURE = 0x2acc, POWER_RANGE = 0x2ad8;
+// Full 128-bit IDs: Bluefy rejects the short numeric ones.
+const id = n => `0000${n.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb`;
+const FTMS = id(0x1826), CSC = id(0x1816), HRS = id(0x180d), CPS = id(0x1818);
+const BIKE_DATA = id(0x2ad2), CONTROL = id(0x2ad9), FEATURE = id(0x2acc), POWER_RANGE = id(0x2ad8);
+const errText = e => e && e.message ? `${e.name || 'Error'}: ${e.message}` : 'code ' + String(e); // Bluefy can reject with a bare number
+const limit = (promise, what) => { let t; return Promise.race([promise, new Promise((_, no) => { t = setTimeout(() => no(new Error(what + ' took too long')), 15000); })]).finally(() => clearTimeout(t)); };
 
-async function connect({ key, service, status, onReady, onLost, extra = [] }) {
+async function connect({ key, service, status, onReady, onLost, extra = [], names = [] }, all) {
+  note(`${key}: button tapped${all ? ' (show all)' : ''}`);
   if (!navigator.bluetooth) { say(status, 'This browser has no Bluetooth. Open the page in Bluefy.', 'bad'); return; }
   try {
     say(status, 'Choose the device in the list…');
     const optionalServices = [service, ...extra];
-    const device = await navigator.bluetooth.requestDevice($('showAll').checked
+    const device = await navigator.bluetooth.requestDevice(all
       ? { acceptAllDevices: true, optionalServices }
-      : { filters: [{ services: [service] }], optionalServices });
+      : { filters: [{ services: [service] }, ...names.map(namePrefix => ({ namePrefix }))], optionalServices });
+    note(`${key}: chose ${device.name || 'unnamed'}`);
     const attach = async () => {
-      const server = await device.gatt.connect();
-      await onReady(await server.getPrimaryService(service), server);
+      const server = await limit(device.gatt.connect(), 'Connecting');
+      note(key + ': link open');
+      const svc = await limit(server.getPrimaryService(service), 'Finding the service');
+      note(key + ': service found');
+      await limit(onReady(svc, server), 'Starting data');
       say(status, 'Connected: ' + (device.name || 'unnamed'), 'ok');
       facts[key] = 'connected (' + (device.name || 'unnamed') + ')';
       note(key + ' connected');
@@ -167,7 +173,7 @@ async function connect({ key, service, status, onReady, onLost, extra = [] }) {
         say(status, `Connection lost. Reconnecting, attempt ${i} of 5…`, 'bad');
         await new Promise(r => setTimeout(r, 1500 * i));
         try { await attach(); facts[key + ' reconnect'] = 'worked'; busy = false; return; }
-        catch (e) { note(`${key} reconnect ${i} failed: ${e.message || e}`); }
+        catch (e) { note(`${key} reconnect ${i} failed: ${errText(e)}`); }
       }
       busy = false; facts[key + ' reconnect'] = 'failed';
       say(status, 'Could not reconnect. Tap the button to connect again.', 'bad');
@@ -175,15 +181,15 @@ async function connect({ key, service, status, onReady, onLost, extra = [] }) {
     say(status, 'Connecting…');
     await attach();
   } catch (e) {
-    say(status, 'Not connected: ' + (e.message || e), 'bad');
-    note(`${key} failed: ${e.name || ''} ${e.message || e}`);
+    say(status, 'Not connected: ' + errText(e), 'bad');
+    note(`${key} failed: ${errText(e)}`);
   }
 }
 const handlers = new WeakMap();
 async function listen(service, uuid, fn) {
   const c = await service.getCharacteristic(uuid);
   if (handlers.has(c)) c.removeEventListener('characteristicvaluechanged', handlers.get(c));
-  const h = e => { try { fn(e.target.value); } catch (err) { note('Unreadable data: ' + err.message); } };
+  const h = e => { try { fn((e.target && e.target.value) || c.value); } catch (err) { note('Unreadable data: ' + err.message); } };
   handlers.set(c, h); c.addEventListener('characteristicvaluechanged', h);
   await c.startNotifications();
   return c;
@@ -224,12 +230,12 @@ function command(name, bytes) {
   queue = p.catch(e => note(`${name}: ${e.message || e}`));
   return p;
 }
-$('cTrainer').onclick = () => connect({
-  key: 'Trainer', service: FTMS, status: 'sTrainer', extra: [CPS],
+const trainerSpec = {
+  key: 'Trainer', service: FTMS, names: ['VANRYSEL', 'VAN RYSEL', 'Van Rysel', 'D100', 'T110', 'KICKR'], status: 'sTrainer', extra: [CPS],
   onLost() { control = null; owned = false; setControls(false); $('vPower').textContent = '--'; },
   async onReady(svc, server) {
-    try { const v = await (await svc.getCharacteristic(FEATURE)).readValue(); facts['Trainer features'] = hex(v); facts['Trainer accepts watt targets'] = v.getUint32(4, true) & 8 ? 'yes' : 'no'; } catch (e) { note('Features: ' + e.message); }
-    try { const v = await (await svc.getCharacteristic(POWER_RANGE)).readValue(); facts['Trainer watt range'] = `${v.getInt16(0, true)} to ${v.getInt16(2, true)}`; } catch (e) { note('Watt range: ' + e.message); }
+    try { const v = await (await svc.getCharacteristic(FEATURE)).readValue(); facts['Trainer features'] = hex(v); facts['Trainer accepts watt targets'] = v.getUint32(4, true) & 8 ? 'yes' : 'no'; } catch (e) { note('Features: ' + errText(e)); }
+    try { const v = await (await svc.getCharacteristic(POWER_RANGE)).readValue(); facts['Trainer watt range'] = `${v.getInt16(0, true)} to ${v.getInt16(2, true)}`; } catch (e) { note('Watt range: ' + errText(e)); }
     try { await server.getPrimaryService(CPS); facts['Trainer power service'] = 'yes'; } catch (e) { facts['Trainer power service'] = 'no'; }
     await listen(svc, BIKE_DATA, dv => {
       sample('Trainer', dv); const r = parseBikeData(dv);
@@ -241,7 +247,9 @@ $('cTrainer').onclick = () => connect({
     });
     setControls(true);
   },
-});
+};
+$('cTrainer').onclick = () => connect(trainerSpec);
+$('aTrainer').onclick = () => connect(trainerSpec, true);
 let owned = false;
 $('targets').onclick = async e => {
   const w = Number(e.target.dataset.w); if (!w) return;
@@ -265,10 +273,10 @@ $('release').onclick = async () => {
 
 // ---------- 3. cadence ----------
 let crank = null, lastTurn = 0;
-$('cCadence').onclick = () => connect({
-  key: 'Cadence', service: CSC, status: 'sCadence',
+const cadenceSpec = {
+  key: 'Cadence', service: CSC, names: ['Magene', 'S3', 'CAD'], status: 'sCadence',
   onLost() { crank = null; $('vCadence').textContent = '--'; },
-  onReady: svc => listen(svc, 0x2a5b, dv => {
+  onReady: svc => listen(svc, id(0x2a5b), dv => {
     sample('Cadence', dv);
     const f = dv.getUint8(0);
     if (!(f & 2)) { facts['Cadence mode'] = 'speed only: switch the sensor to cadence mode'; say('sCadence', 'The sensor is in speed mode. Switch it to cadence mode.', 'bad'); return; }
@@ -280,18 +288,22 @@ $('cCadence').onclick = () => connect({
     }
     crank = now;
   }),
-});
+};
+$('cCadence').onclick = () => connect(cadenceSpec);
+$('aCadence').onclick = () => connect(cadenceSpec, true);
 setInterval(() => { if (lastTurn && Date.now() - lastTurn > 3000) { $('vCadence').textContent = 0; lastTurn = 0; } }, 500);
 
 // ---------- 4. heart rate ----------
-$('cHeart').onclick = () => connect({
-  key: 'Heart rate', service: HRS, status: 'sHeart',
+const heartSpec = {
+  key: 'Heart rate', service: HRS, names: ['Magene', 'H64', 'H303', 'H603', 'HRM'], status: 'sHeart',
   onLost() { $('vHeart').textContent = '--'; },
-  onReady: svc => listen(svc, 0x2a37, dv => {
+  onReady: svc => listen(svc, id(0x2a37), dv => {
     sample('Heart rate', dv);
     $('vHeart').textContent = dv.getUint8(0) & 1 ? dv.getUint16(1, true) : dv.getUint8(1);
   }),
-});
+};
+$('cHeart').onclick = () => connect(heartSpec);
+$('aHeart').onclick = () => connect(heartSpec, true);
 
 // ---------- 5. screen and sound ----------
 let lock = null, wakeStart = 0, lastTick = 0, longestGap = 0;
@@ -315,15 +327,17 @@ $('wake').onclick = async () => {
 };
 document.addEventListener('visibilitychange', () => { note('Page ' + document.visibilityState); if (wakeStart && document.visibilityState === 'visible') getLock(); });
 let audio = null;
-$('beep').onclick = async () => {
+$('beep').onclick = () => {
   try {
-    audio = audio || new (window.AudioContext || window.webkitAudioContext)(); await audio.resume();
+    try { navigator.audioSession.type = 'playback'; } catch (e) {} // plays even when the phone is on silent
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume();
+    note('Beep tapped, audio ' + audio.state);
     [0, .35, .7].forEach((d, i) => {
       const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + d;
       o.frequency.value = i === 2 ? 1320 : 880; g.gain.setValueAtTime(.4, t); g.gain.exponentialRampToValueAtTime(.001, t + .25);
       o.connect(g).connect(audio.destination); o.start(t); o.stop(t + .26);
     });
-    note('Beep played, audio ' + audio.state);
+    setTimeout(() => note('Beep done, audio ' + audio.state), 1200);
   } catch (e) { note('Beep failed: ' + e.message); }
 };
 
@@ -346,12 +360,6 @@ $('share').onclick = async () => {
   catch (e) { facts['Share'] = 'failed: ' + (e.name || '') + ' ' + e.message; say('sFile', 'Not shared: ' + e.message, 'bad'); }
   render();
 };
-$('download').onclick = () => {
-  const a = document.createElement('a'), url = URL.createObjectURL(testFit());
-  a.href = url; a.download = 'trainer-test.fit'; document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
-  facts['Download'] = 'started'; say('sFile', 'Download started. Check whether the file is in Files.'); render();
-};
 
 // ---------- 7. storage ----------
 try {
@@ -360,6 +368,7 @@ try {
 } catch (e) { facts['Visits stored'] = 'failed'; say('sStore', 'Storage is not available: ' + e.message, 'bad'); }
 
 // ---------- 8. report ----------
+$('clear').onclick = () => { log.length = 0; for (const k in facts) delete facts[k]; note('Report cleared'); };
 $('copy').onclick = async () => {
   render();
   try { await navigator.clipboard.writeText($('report').value); say('sCopy', 'Copied', 'ok'); }
@@ -367,6 +376,7 @@ $('copy').onclick = async () => {
 };
 setInterval(() => { if (document.activeElement !== $('report')) render(); }, 2000);
 render();
+})();
 </script>
 </body>
 </html>
